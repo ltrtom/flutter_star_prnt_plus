@@ -24,7 +24,7 @@ public class SwiftFlutterStarPrntPlugin: NSObject, FlutterPlugin {
                 result(FlutterMethodNotImplemented)
       }
     }
-    
+
     public func portDiscovery(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let arguments = call.arguments as! Dictionary<String, AnyObject>
         let type = arguments["type"] as! String
@@ -75,7 +75,7 @@ public class SwiftFlutterStarPrntPlugin: NSObject, FlutterPlugin {
             try port.getParsedStatus(starPrinterStatus: &status, level: 2)
             var firmwareInformation: Dictionary =  [AnyHashable:Any]()
             var errorMsg:String?
-            
+
             do {
                 firmwareInformation = try port.getFirmwareInformation()
             } catch {
@@ -88,24 +88,40 @@ public class SwiftFlutterStarPrntPlugin: NSObject, FlutterPlugin {
              )
         }
     }
-    
-    public func print(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-        let arguments = call.arguments as! Dictionary<String, AnyObject>
-        let portName = arguments["portName"] as! String
-        let emulation = arguments["emulation"] as! String
-        let printCommands = arguments["printCommands"] as! Array<Dictionary<String,Any>>
 
-        
-        let portSettings :String = getPortSettingsOption(emulation)
-        let starEmulation :StarIoExtEmulation = getEmulation(emulation)
-        let builder:ISCBBuilder = StarIoExt.createCommandBuilder(starEmulation)
-        builder.beginDocument()
-        appendCommands(builder: builder, printCommands: printCommands)
-        builder.endDocument()
-        sendCommand(portName: portName, portSetting: portSettings, command: [UInt8](builder.commands.copy() as! Data),result: result)
-        
-    }
-    
+   public func print(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+       // Récupération des arguments dans le thread principal
+       let arguments = call.arguments as! Dictionary<String, AnyObject>
+       let portName = arguments["portName"] as! String
+       let emulation = arguments["emulation"] as! String
+       let printCommands = arguments["printCommands"] as! Array<Dictionary<String,Any>>
+       let portSettings: String = getPortSettingsOption(emulation)
+       let starEmulation: StarIoExtEmulation = getEmulation(emulation)
+
+       // Déplacer le traitement d'impression vers un thread en arrière-plan
+       DispatchQueue.global(qos: .userInitiated).async {
+           // Création et configuration du builder dans le thread secondaire
+           let builder: ISCBBuilder = StarIoExt.createCommandBuilder(starEmulation)
+           builder.beginDocument()
+           self.appendCommands(builder: builder, printCommands: printCommands)
+           builder.endDocument()
+
+           // Envoi de la commande d'impression en passant un wrapper pour le résultat
+           // qui s'assurera que le callback est appelé sur le thread principal
+           self.sendCommand(
+               portName: portName,
+               portSetting: portSettings,
+               command: [UInt8](builder.commands.copy() as! Data),
+               result: { response in
+                   // S'assurer que le résultat est retourné sur le thread principal
+                   DispatchQueue.main.async {
+                       result(response)
+                   }
+               }
+           )
+       }
+   }
+
     func portInfoToDictionary(portInfo: PortInfo) -> Dictionary<String,String>{
         return [
             "portName": portInfo.portName,
@@ -113,7 +129,7 @@ public class SwiftFlutterStarPrntPlugin: NSObject, FlutterPlugin {
             "modelName": portInfo.modelName
         ]
     }
-    
+
     func getPortSettingsOption(_ emulation:String) ->String {
         switch (emulation) {
             case "EscPosMobile": return "mini"
@@ -694,7 +710,7 @@ public class SwiftFlutterStarPrntPlugin: NSObject, FlutterPlugin {
                 NSAttributedString.Key.foregroundColor: UIColor.black,
                 NSAttributedString.Key.font: font
             ]
-        
+
 
         string.draw(in: rect, withAttributes: attributes)
 
@@ -704,38 +720,38 @@ public class SwiftFlutterStarPrntPlugin: NSObject, FlutterPlugin {
 
         return imageToPrint
     }
-    func sendCommand(portName:String,portSetting:String,command:[UInt8],result: FlutterResult){
+    func sendCommand(portName:String, portSetting:String, command:[UInt8], result: @escaping FlutterResult) {
         var port :SMPort
         var status: StarPrinterStatus_2 = StarPrinterStatus_2()
 
         do {
             port = try SMPort.getPort(portName: portName, portSettings: portSetting, ioTimeoutMillis: 10000)
-            let SM_TRUE =  SM_TRUESHARED
-            
+            let SM_TRUE = SM_TRUESHARED
+
             var json = Dictionary<AnyHashable, Any>()
             defer {
                 SMPort.release(port)
             }
             usleep(200000)
             try port.beginCheckedBlock(starPrinterStatus: &status, level: 2)
-            json = portStatusToDictionary(status: status, firmwareInformation: [String:Any](),errorMsg: nil)
+            json = portStatusToDictionary(status: status, firmwareInformation: [String:Any](), errorMsg: nil)
             var isSucess = true
-             if (status.coverOpen == SM_TRUE) {
-              json["error_message"] = "Printer cover is open"
-              isSucess = false
+            if (status.coverOpen == SM_TRUE) {
+                json["error_message"] = "Printer cover is open"
+                isSucess = false
             } else if (status.receiptPaperEmpty == SM_TRUE) {
-              json["error_message"] = "Paper empty"
-              isSucess = false
-            }else if (status.presenterPaperJamError == SM_TRUE) {
-              json["error_message"] = "Paper Jam"
-              isSucess = false
-            }else if (status.offline == SM_TRUE) {
-              json["error_message"] = "A printer is offline"
-              isSucess = false
+                json["error_message"] = "Paper empty"
+                isSucess = false
+            } else if (status.presenterPaperJamError == SM_TRUE) {
+                json["error_message"] = "Paper Jam"
+                isSucess = false
+            } else if (status.offline == SM_TRUE) {
+                json["error_message"] = "A printer is offline"
+                isSucess = false
             }
 
             if (status.receiptPaperNearEmptyInner == SM_TRUE || status.receiptPaperNearEmptyOuter == SM_TRUE){
-              json["info_message"] = "Paper near empty"
+                json["info_message"] = "Paper near empty"
             }
             if isSucess {
                 var total: UInt32 = 0
@@ -745,31 +761,33 @@ public class SwiftFlutterStarPrntPlugin: NSObject, FlutterPlugin {
                     total += written
                 }
                 try port.endCheckedBlock(starPrinterStatus: &status, level: 2)
-                let newStat = portStatusToDictionary(status: status, firmwareInformation: [String:Any](),errorMsg: nil)
-                
-                json.merge(newStat) {  (current, _) in current}
+                let newStat = portStatusToDictionary(status: status, firmwareInformation: [String:Any](), errorMsg: nil)
+
+                json.merge(newStat) { (current, _) in current }
                 if (status.coverOpen == SM_TRUE) {
-                  json["error_message"] = "Printer cover is open"
+                    json["error_message"] = "Printer cover is open"
                 } else if (status.receiptPaperEmpty == SM_TRUE) {
-                  json["error_message"] = "Paper empty"
-                }else if (status.presenterPaperJamError == SM_TRUE) {
-                  json["error_message"] = "Paper Jam"
-                }else if (status.offline == SM_TRUE) {
-                  json["error_message"] = "A printer is offline"
-                  isSucess = false
+                    json["error_message"] = "Paper empty"
+                } else if (status.presenterPaperJamError == SM_TRUE) {
+                    json["error_message"] = "Paper Jam"
+                } else if (status.offline == SM_TRUE) {
+                    json["error_message"] = "A printer is offline"
+                    isSucess = false
                 }
             }
-        
+
             if (status.receiptPaperNearEmptyInner == SM_TRUE || status.receiptPaperNearEmptyOuter == SM_TRUE){
-              json["error_message"] = "Paper near empty"
+                json["error_message"] = "Paper near empty"
             }
             json["is_success"] = isSucess
-            result(json)
 
+            // Le résultat est déjà enveloppé par DispatchQueue.main.async dans la méthode print
+            result(json)
         } catch {
+            // Le résultat d'erreur est déjà enveloppé par DispatchQueue.main.async dans la méthode print
             result(
-              FlutterError.init(code: "STARIO_PRINT_EXCEPTION", message: error.localizedDescription, details: nil)
-          )
+                FlutterError.init(code: "STARIO_PRINT_EXCEPTION", message: error.localizedDescription, details: nil)
+            )
         }
     }
 

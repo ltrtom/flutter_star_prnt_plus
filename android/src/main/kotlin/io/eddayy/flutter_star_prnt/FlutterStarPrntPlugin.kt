@@ -31,6 +31,10 @@ import java.io.IOException
 import java.nio.charset.Charset
 import java.nio.charset.UnsupportedCharsetException
 import android.webkit.URLUtil
+import kotlinx.coroutines.*
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
 
 /** FlutterStarPrntPlugin */
 public class FlutterStarPrntPlugin : FlutterPlugin, MethodCallHandler {
@@ -229,36 +233,95 @@ public class FlutterStarPrntPlugin : FlutterPlugin, MethodCallHandler {
       result.error("CONNECT_ERROR", e.message, e)
     }
   }
-  public fun print(@NonNull call: MethodCall, @NonNull result: Result) {
-    val portName: String = call.argument<String>("portName") as String
-    val emulation: String = call.argument<String>("emulation") as String
-    val printCommands: ArrayList<Map<String, Any>> =
-        call.argument<ArrayList<Map<String, Any>>>("printCommands") as ArrayList<Map<String, Any>>
-    if (printCommands.size < 1) {
-      val json: MutableMap<String, Any?> = mutableMapOf()
+    public fun print(@NonNull call: MethodCall, @NonNull result: Result) {
+        // Récupération des arguments dans le thread principal
+        val portName: String = call.argument<String>("portName") as String
+        val emulation: String = call.argument<String>("emulation") as String
+        val printCommands: ArrayList<Map<String, Any>> =
+            call.argument<ArrayList<Map<String, Any>>>("printCommands") as ArrayList<Map<String, Any>>
 
-      json["offline"] = false
-      json["coverOpen"] = false
-      json["cutterError"] = false
-      json["receiptPaperEmpty"] = false
-      json["info_message"] = "No dat to print"
-      json["is_success"] = true
-      result.success(json)
-      return
+        // Vérification rapide des données sur le thread principal
+        if (printCommands.size < 1) {
+            val json: MutableMap<String, Any?> = mutableMapOf()
+            json["offline"] = false
+            json["coverOpen"] = false
+            json["cutterError"] = false
+            json["receiptPaperEmpty"] = false
+            json["info_message"] = "No data to print"
+            json["is_success"] = true
+            result.success(json)
+            return
+        }
+
+        // Lancement d'une coroutine pour gérer l'impression en arrière-plan
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                // Création et configuration du builder dans le thread secondaire
+                val builder: ICommandBuilder = StarIoExt.createCommandBuilder(getEmulation(emulation))
+                builder.beginDocument()
+                appendCommands(builder, printCommands, applicationContext)
+                builder.endDocument()
+
+                // Envoi de la commande d'impression et attente du résultat
+                val printResult = sendCommandSuspend(
+                    portName,
+                    getPortSettingsOption(emulation),
+                    builder.getCommands(),
+                    applicationContext
+                )
+
+                // Retour sur le thread principal pour renvoyer le résultat
+                withContext(Dispatchers.Main) {
+                    result.success(printResult)
+                }
+            } catch (e: Exception) {
+                // En cas d'erreur, revenir sur le thread principal
+                withContext(Dispatchers.Main) {
+                    result.error("PRINT_ERROR", e.message, null)
+                }
+            }
+        }
     }
-    val builder: ICommandBuilder = StarIoExt.createCommandBuilder(getEmulation(emulation))
-    builder.beginDocument()
-    appendCommands(builder, printCommands, applicationContext)
-    builder.endDocument()
-    sendCommand(
-        portName,
-        getPortSettingsOption(emulation),
-        builder.getCommands(),
-        applicationContext,
-        result)
-  }
 
-  private fun getPortDiscovery(@NonNull interfaceName: String): MutableList<Map<String, String>> {
+    private suspend fun sendCommandSuspend(
+        portName: String,
+        portSettings: String,
+        commands: ByteArray,
+        context: Context
+    ): Any? {
+        // CompletableDeferred permet d'attendre le résultat de façon asynchrone
+        val deferred = CompletableDeferred<Any?>()
+
+        sendCommand(
+            portName,
+            portSettings,
+            commands,
+            context,
+            object : Result {
+                override fun success(response: Any?) {
+                    deferred.complete(response)
+                }
+
+                override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                    deferred.completeExceptionally(
+                        Exception("$errorCode: $errorMessage")
+                    )
+                }
+
+                override fun notImplemented() {
+                    deferred.completeExceptionally(
+                        Exception("Method not implemented")
+                    )
+                }
+            }
+        )
+
+        // Attendre et retourner le résultat
+        return deferred.await()
+    }
+
+
+    private fun getPortDiscovery(@NonNull interfaceName: String): MutableList<Map<String, String>> {
     val arrayDiscovery: MutableList<PortInfo> = mutableListOf<PortInfo>()
     val arrayPorts: MutableList<Map<String, String>> = mutableListOf<Map<String, String>>()
 
