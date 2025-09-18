@@ -26,33 +26,45 @@ public class SwiftFlutterStarPrntPlugin: NSObject, FlutterPlugin {
     }
 
     public func portDiscovery(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        // Récupération des arguments dans le thread principal
         let arguments = call.arguments as! Dictionary<String, AnyObject>
         let type = arguments["type"] as! String
-        do {
-            var info = [Dictionary<String,String>]()
-            if ( type == "Bluetooth" || type == "All") {
-                let btPortInfoArray = try SMPort.searchPrinter(target: "BT:")
-                for printer in btPortInfoArray {
-                    info.append(portInfoToDictionary(portInfo: printer as! PortInfo))
+        
+        // Déplacer la découverte des ports vers un thread en arrière-plan pour éviter l'UI freeze
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                var info = [Dictionary<String,String>]()
+                if ( type == "Bluetooth" || type == "All") {
+                    let btPortInfoArray = try SMPort.searchPrinter(target: "BT:")
+                    for printer in btPortInfoArray {
+                        info.append(self.portInfoToDictionary(portInfo: printer as! PortInfo))
+                    }
+                }
+                if ( type == "LAN" || type == "All") {
+                    let lanPortInfoArray = try SMPort.searchPrinter(target: "TCP:")
+                    for printer in lanPortInfoArray {
+                        info.append(self.portInfoToDictionary(portInfo: printer as! PortInfo))
+                    }
+                }
+                if ( type == "USB" || type == "All") {
+                    let usbPortInfoArray = try SMPort.searchPrinter(target: "USB:")
+                    for printer in usbPortInfoArray {
+                        info.append(self.portInfoToDictionary(portInfo: printer as! PortInfo))
+                    }
+                }
+                
+                // S'assurer que le résultat est retourné sur le thread principal
+                DispatchQueue.main.async {
+                    result(info)
+                }
+            } catch {
+                // S'assurer que le résultat d'erreur est retourné sur le thread principal
+                DispatchQueue.main.async {
+                    result(
+                        FlutterError.init(code: "PORT_DISCOVERY_ERROR", message: error.localizedDescription, details: nil)
+                    )
                 }
             }
-            if ( type == "LAN" || type == "All") {
-                let lanPortInfoArray = try SMPort.searchPrinter(target: "TCP:")
-                for printer in lanPortInfoArray {
-                    info.append(portInfoToDictionary(portInfo: printer as! PortInfo))
-                }
-            }
-            if ( type == "USB" || type == "All") {
-                let usbPortInfoArray = try SMPort.searchPrinter(target: "USB:")
-                for printer in usbPortInfoArray {
-                    info.append(portInfoToDictionary(portInfo: printer as! PortInfo))
-                }
-            }
-            result(info)
-        } catch {
-            result(
-                FlutterError.init(code: "PORT_DISCOVERY_ERROR", message: error.localizedDescription, details: nil)
-            )
         }
     }
 
